@@ -1,10 +1,11 @@
 {
     "id": "quick-recall",
     "name": "Quick Recall",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "Escarval",
     "description": "Use recall items from your inventory with a customizable hotkey.",
     "entry_dll": "QuickRecall.dll",
-    "framework_version": ">=0.4.1",
-    "terraria_version": "1.4.5"
+    "homepage": "https://www.nexusmods.com/terraria/mods/169",
+    "terraria_version": "1.4.6",
+    "framework_version": ">=0.4.3"
 }

@@ -1,68 +1,48 @@
 # Quick Recall architecture
 
-This document describes the current Quick Recall 1.0.0 source and its implementation boundaries.
+This document describes the runtime behavior of Quick Recall and the responsibilities of its components.
 
 ## Sources of truth
 
-- [QuickRecallMod](../src/QuickRecallMod.cs) defines item selection, pending use, restoration and runtime integration.
-- [QuickRecallConfig](../src/QuickRecallConfig.cs) defines the typed configuration contract.
-- Terraria and TerrariaModder define the external item-use, selection and loader contracts used by the mod.
-- [The manifest](../mod/manifest.json) defines package identity and declared dependency requirements; [the project file](../src/QuickRecall.csproj) defines build references.
-- This document records responsibility boundaries. [Testing policy](testing.md) defines the separate automated and in-game verification boundaries.
-
-Resolve discrepancies with the implementation explicitly. The presence of a code path or declared dependency does not establish that a runtime scenario has passed.
+- The [manifest](../mod/manifest.json) declares runtime requirements. The [production project](../src/QuickRecall.csproj) defines the build target and references.
+- Terraria and TerrariaModder define the external APIs. The production source defines how the mod uses them, and the [configuration model](../src/QuickRecallConfig.cs) defines its settings.
+- The [development guide](development.md) covers local setup, build, and test commands. The [testing policy](testing.md) describes automated coverage and in-game checks.
 
 ## Runtime baseline
 
-- Mod ID: `quick-recall`; production assembly: `QuickRecall.dll`; project version: `1.0.0`.
-- The manifest declares Terraria `1.4.5` and TerrariaModder Core `>=0.4.1`.
-- The documented single-player validation configuration is Terraria `1.4.5.8` with Core `0.4.2`. This does not establish compatibility with Core `0.4.1`, other versions or other game modes.
-- The production project targets .NET Framework 4.8 and references Terraria, TerrariaModder Core, Harmony, XNA Game and XNA Content Pipeline assemblies.
-- Recall processing is scoped to the active local player. The mod implements no separate multiplayer synchronization.
+- The manifest for version `1.1.0` specifies Terraria `1.4.6` and TerrariaModder Core `>=0.4.3`.
+- The tested Windows configuration used Terraria `1.4.6.1` and Core `0.4.3`.
+- The production project builds `QuickRecall.dll` for .NET Framework 4.8 and references Terraria, TerrariaModder Core, Harmony, XNA Game, and XNA Content Pipeline.
+- Recall operates on the active local player. The mod has no separate multiplayer synchronization.
 
 ## Runtime flow
 
-1. The registered `Use recall item` keybind, defaulting to **Alt + Q**, calls `OnQuickRecall`. It ignores requests for an inactive or dead player and requests made while use or restoration is already pending.
-2. `FindRecallItemSlot` scans `player.inventory`, skipping empty items and nonpositive stacks. Priority is Shellphone, Shellphone Spawn, Shellphone Ocean or Shellphone Hell; then Cell Phone; then Magic Mirror or Ice Mirror; then Recall Potion when enabled. Equal-priority items retain the first matching inventory slot. If no eligible item is found, the mod displays a chat message.
-3. `QueueRecallUse` records the slot, item type and player. `ProcessPendingUse`, called from `FrameEvents.OnPostUpdate`, rechecks that identity and eligibility. It waits for active selection overrides and buffered changes to settle before capturing `LastNonOverridenSelection` and the current hotbar slot.
-4. If a different slot is needed, `TrySelectItem` calls `selectedItemState.Select` and retains a restoration candidate. A later update verifies that the selection has actually taken effect. An existing item animation ends the pending request without issuing another synthetic use.
-5. `TriggerItemUse` temporarily sets `altFunctionUse = 0`, `releaseUseItem = true` and `controlUseItem = true`, then calls `Player.ItemCheck()`. All three previous values are restored in `finally`. Terraria owns the selected item's action, destination and consumption; Quick Recall does not perform its own teleportation.
-6. Ending or cancelling the use request schedules restoration only when a valid restoration candidate remains for the active player. `ProcessPendingRestore` waits until the game permits selection, requests the original slot and checks whether that request took effect. Death, loss of the local player or invalid state clears the corresponding pending work.
+1. The **Quick Recall** keybind (default **Alt + Q**) starts a request for a living local player with an empty cursor. It requires active gameplay, a closed settings window, and no pending use or restoration. The Drill Containment Unit blocks the shortcut. The shortcut also works on the fullscreen map while gameplay continues.
+2. `FindRecallItemSlot` scans the inventory up to `Main.InventorySlotsTotal`, excluding the cursor slot and empty stacks. It prefers any Shellphone mode, then Cell Phone, then Magic Mirror or Ice Mirror, and finally Recall Potion when enabled. The first slot wins within a priority group. If the search finds no eligible item, the mod displays a chat message.
+3. `FrameEvents.OnPostUpdate` rechecks the player, slot, item type, and eligibility before use. An item on the cursor cancels the request even during a pause. After clearing the cursor, the player must press the shortcut again to recall. With an empty cursor, the request waits while the game-update count is unchanged. Other blocked contexts cancel the request when gameplay advances.
+4. Once selection overrides and buffered changes settle, the mod records the original selection and hotbar slot if it needs to select a different item. A later update confirms that the recall slot is actually selected. An item animation already in progress ends the request to avoid issuing a second use.
+5. The mod sets `altFunctionUse` to `0` and asserts primary-use input for one call to `Player.ItemCheck()`. It restores the previous input flags in `finally`. Terraria determines the item's action, destination, and consumption. When the request ends, the mod schedules restoration if it still owns a temporary selection for the active player.
 
-Pending use and restoration each have a budget of **300 game updates**. `OnPostUpdate` derives elapsed updates from `Main.GameUpdateCount`; these budgets do not measure wall-clock seconds and do not advance when the count is unchanged. A restoration created during the current callback is not charged for updates that elapsed before it existed.
+Pending use and restoration each have a budget of **300 game updates**, counted from `Main.GameUpdateCount`. A new restoration starts with its full budget even if several updates elapsed before it was scheduled.
 
 ## Selection ownership and restoration
 
-Harmony installs a prefix on `Player.SelectedItemState.Select(int)` under `quick-recall.selection-observer`. Initialization requires that method and rejects a second active Quick Recall observer.
+A Harmony prefix registered under `quick-recall.selection-observer` on `Player.SelectedItemState.Select(int)` observes external selections of local hotbar slots 0–9 after the recall selection has been requested or while restoration is pending. A player or another component can reselect even the same hotbar slot to take control. Quick Recall marks its own calls to `Select` so the observer can distinguish them. It checks for an external choice before processing each frame and again after item use, so a choice made during `ItemCheck` also cancels pending work.
 
-Once the recall selection has been requested, or while restoration is pending, the observer records external calls selecting a local-player hotbar slot `0–9`. This includes reselecting the same slot. `TrySelectItem` marks the mod's own calls so they do not count as external choices. The observer does not distinguish a player's selection from another component's external call.
-
-`CancelForExternalHotbarSelection` clears use, restoration and the restoration candidate without scheduling another restoration. `OnPostUpdate` checks this before processing and again after item use, so a selection made during `ItemCheck` also takes precedence. The first cancellation check runs even when the game-update count has not advanced.
-
-Additional checks compare the expected hotbar, buffered selection and effective selected slot. Temporary overrides are allowed to settle. Restoration handles Terraria falling back to the hotbar after a consumed recall item leaves an empty inventory slot, but abandons an unrelated selection and does not request an empty original slot outside the hotbar. A selection request alone is never treated as proof that it was applied.
+Restoration waits for temporary overrides and buffered changes to settle. While the temporary selection still matches, it requests the saved hotbar and original inventory slot as needed and checks that the game applied the change. Terraria can fall back to the hotbar after consuming the last item in a recall stack outside the hotbar. The mod allows that fallback, abandons restoration on an unrelated selection, and restores only the hotbar if the original slot outside the hotbar is now empty. Death or loss of the local player clears the pending operation.
 
 ## Configuration
 
-`QuickRecallConfig : ModConfig` has schema version `1`, independent of product version `1.0.0`. Its client setting `ShouldUsePotions`, labelled **Use Recall Potions**, defaults to `false`.
-
-`LoadConfig` reads `context.GetConfig<QuickRecallConfig>()` and copies the setting into `_shouldUsePotions`, falling back to `false` if no configuration is returned. `OnConfigChanged` reloads it. Pending item eligibility is checked again during processing, so disabling potions can invalidate a queued potion use. TerrariaModder owns configuration storage and keybind management; the mod has no separate configuration file format.
+TerrariaModder stores the client setting `ShouldUsePotions`. Quick Recall loads it at initialization and reloads it in `OnConfigChanged`. Disabling potions can cancel a queued Recall Potion when the mod next checks item eligibility. The [settings reference](../README.md#settings) describes the option and its default.
 
 ## Lifecycle
 
-`QuickRecallMod` implements `IMod` and `IModLifecycle`.
+`Initialize` loads configuration, installs the selection observer, captures the game-update count, subscribes to `FrameEvents.OnPostUpdate`, and registers the keybind. Observer installation requires `Select(int)` and permits one active Quick Recall observer. If initialization fails, the mod disables the keybind if it was registered, runs its unload cleanup, and rethrows the error.
 
-- `Initialize` acquires logging and configuration, installs the selection observer, captures the game-update count, subscribes to `FrameEvents.OnPostUpdate` and registers the keybind. There is no `OnPreUpdate` subscription.
-- If initialization throws, it attempts to disable the registered keybind, invokes `Unload` for cleanup and rethrows the error.
-- `OnWorldLoad` and `OnWorldUnload` clear pending use, restoration, restoration candidates and the external-selection flag, then reset the update-count baseline.
-- `OnConfigChanged` reloads the typed setting. `OnContentReady` has no project-specific work.
-- `Unload` releases observer ownership, removes the frame-event subscription, clears transient state and removes the mod's Harmony prefix.
-
-These are implementation responsibilities; their verification in the target loader belongs to the testing policy.
+World load and unload clear pending work and reset the update-count baseline. Mod unload also releases observer ownership, unsubscribes from frame updates, and removes the mod's Harmony prefix.
 
 ## Project boundaries
 
-- Production uses one assembly. `QuickRecallMod` owns priority selection, pending-operation state, selection restoration and the Harmony observer; `QuickRecallConfig` owns the typed setting declaration.
-- Terraria owns inventory contents, selection buffering and overrides, item animation and the actual item action. The mod uses those contracts instead of implementing a teleport or inventory system.
-- TerrariaModder owns lifecycle dispatch, frame events, logging, keybind registration and configuration infrastructure. Harmony supplies the selection interception mechanism.
-- Pending-operation state is transient and is cleared across world transitions. The implementation does not introduce its own save format or network protocol.
-- Machine-specific build paths belong in ignored `src/QuickRecall.Local.props`; the portable example is [QuickRecall.Local.props.example](QuickRecall.Local.props.example). Build and test entry points belong to [Development](../README.md#development), and verification procedures belong to [Testing policy](testing.md).
+- [QuickRecallMod](../src/QuickRecallMod.cs) owns item priority, pending requests, and temporary selection restoration. Pending requests and saved selections are kept in memory for the current world.
+- Terraria owns inventory, selection buffering and overrides, item animation, and item use. Quick Recall uses these contracts without moving items between slots.
+- TerrariaModder provides lifecycle callbacks, frame events, keybinds, logging, and configuration. Harmony supplies the selection observer.

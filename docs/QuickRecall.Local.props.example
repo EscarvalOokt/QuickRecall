@@ -1,12 +1,22 @@
 <Project>
+    <!-- Copy this file to src/QuickRecall.Local.props. -->
     <PropertyGroup>
-        <TerrariaDirectory>PATH_TO_TERRARIA_DIRECTORY</TerrariaDirectory>
+        <!-- Set TerrariaDirectory to the folder containing Terraria.exe. -->
+        <TerrariaDirectory>C:\Path\To\Terraria</TerrariaDirectory>
 
+        <!-- Override this path if TerrariaModder.Core.dll is installed in a different folder. -->
         <CoreDllPath>$(TerrariaDirectory)\TerrariaModder\core\TerrariaModder.Core.dll</CoreDllPath>
 
-        <XnaFrameworkGameDll>PATH_TO_MICROSOFT_XNA_FRAMEWORK_GAME_DLL</XnaFrameworkGameDll>
+        <!--
+        Building the mod also requires the XNA Framework Game reference.
+        This is the common Windows GAC location; update it if your installation differs.
+        -->
+        <XnaFrameworkGameDll>C:\Windows\Microsoft.NET\assembly\GAC_32\Microsoft.Xna.Framework.Game\v4.0_4.0.0.0__842cf8be1de50553\Microsoft.Xna.Framework.Game.dll</XnaFrameworkGameDll>
 
-        <DeployToGame>true</DeployToGame>
+        <!-- Enable automatic deployment after a successful build when desired. -->
+        <DeployToGame>false</DeployToGame>
+
+        <!-- The project derives this path from TerrariaDirectory. Change it only to deploy to a different folder. -->
         <TerrariaModDirectory>$(TerrariaDirectory)\TerrariaModder\mods\quick-recall</TerrariaModDirectory>
     </PropertyGroup>
 </Project>

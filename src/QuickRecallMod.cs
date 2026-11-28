@@ -53,7 +53,7 @@ namespace QuickRecall
 
         public string Id => "quick-recall";
         public string Name => "Quick Recall";
-        public string Version => "1.0.0";
+        public string Version => "1.1.0";
 
         public void Initialize(ModContext context)
         {
@@ -215,7 +215,7 @@ namespace QuickRecall
             try
             {
                 Player player = Main.player[Main.myPlayer];
-                if (player == null || !player.active || player.dead)
+                if (player == null || !player.active || player.dead || !CanUseRecallItem(player))
                     return;
 
                 if (_usePending || _restorePending)
@@ -240,6 +240,14 @@ namespace QuickRecall
             }
         }
 
+        private static bool CanUseRecallItem(Player player)
+        {
+            return FocusHelper.GameplayActive &&
+                   Main.mouseItem.IsAir &&
+                   !Main.ingameOptionsWindow &&
+                   !(player.mount.Active && player.mount.Type == MountID.Drill);
+        }
+
         private void OnPostUpdate()
         {
             uint gameUpdateCount = Main.GameUpdateCount;
@@ -249,9 +257,13 @@ namespace QuickRecall
             if (CancelForExternalHotbarSelection())
                 return;
 
-            // Core also fires frame events while gameplay is paused.
             if (elapsedUpdates == 0)
+            {
+                // Inventory clicks can change the cursor item while gameplay is paused.
+                if (_usePending && !Main.mouseItem.IsAir)
+                    CancelPendingUse(Main.LocalPlayer);
                 return;
+            }
 
             bool restoreWasPending = _restorePending;
 
@@ -291,8 +303,9 @@ namespace QuickRecall
         {
             int bestSlot = -1;
             int bestPriority = int.MaxValue;
+            int slotCount = Math.Min(inventory.Length, Main.InventorySlotsTotal);
 
-            for (var i = 0; i < inventory.Length; i++)
+            for (var i = 0; i < slotCount; i++)
             {
                 Item item = inventory[i];
 
@@ -379,6 +392,12 @@ namespace QuickRecall
             {
                 ClearPendingUseState();
                 ClearRestoreCandidateState();
+                return;
+            }
+
+            if (!CanUseRecallItem(player))
+            {
+                CancelPendingUse(player);
                 return;
             }
 
@@ -586,18 +605,19 @@ namespace QuickRecall
             }
 
             int selectedSlot = player.selectedItem;
+            int hotbar = player.selectedItemState.Hotbar;
             bool hasBufferedChange = player.selectedItemState.HasBufferedChange;
             bool hasOverride = player.selectedItemState.HasActiveOverride;
 
             int expectedSelection = _restoreRequested ? _restoreSelectedSlot : _restoreRecallSlot;
-            if (player.selectedItemState.Hotbar != _restoreExpectedHotbar ||
+            if (hotbar != _restoreExpectedHotbar ||
                 (hasBufferedChange && player.selectedItemState.LastNonOverridenSelection != expectedSelection))
             {
                 ClearRestoreState();
                 return;
             }
 
-            if (selectedSlot == _restoreSelectedSlot && !hasBufferedChange && !hasOverride)
+            if (selectedSlot == _restoreSelectedSlot && hotbar == _restoreHotbar && !hasBufferedChange && !hasOverride)
             {
                 ClearRestoreState();
                 return;
@@ -634,20 +654,28 @@ namespace QuickRecall
             if (!player.selectedItemState.CanChangeSelectedItemImmediately)
                 return;
 
-            // Select silently refuses an empty non-hotbar slot.
-            if (_restoreSelectedSlot >= 10 && player.inventory[_restoreSelectedSlot].IsAir)
+            // An empty inventory slot cannot be selected. Undo any temporary change to the hotbar itself.
+            if (_restoreSelectedSlot >= 10 && (player.inventory[_restoreSelectedSlot]?.IsAir ?? true))
+            {
+                if (hotbar == _restoreHotbar)
+                {
+                    ClearRestoreState();
+                    return;
+                }
+
+                _restoreSelectedSlot = _restoreHotbar;
+            }
+
+            // Select updates Hotbar immediately. The final call determines which item the next update equips.
+            bool restoreHotbarFirst = _restoreSelectedSlot >= 10 && hotbar != _restoreHotbar;
+            if ((restoreHotbarFirst && !TrySelectItem(player, _restoreHotbar)) ||
+                !TrySelectItem(player, _restoreSelectedSlot))
             {
                 ClearRestoreState();
                 return;
             }
 
-            if (!TrySelectItem(player, _restoreSelectedSlot))
-            {
-                ClearRestoreState();
-                return;
-            }
-
-            _restoreExpectedHotbar = player.selectedItemState.Hotbar;
+            _restoreExpectedHotbar = _restoreHotbar;
             _restoreRequested = true;
         }
 
